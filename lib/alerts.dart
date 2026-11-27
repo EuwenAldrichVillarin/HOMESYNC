@@ -32,6 +32,73 @@ import 'members.dart';
 class AlertKind {
   static const power = 'power';
   static const daily = 'daily';
+  static const lifespan = 'lifespan';
+}
+
+// =====================================================================
+// LIGHT LIFESPAN
+//
+// A light can carry a rated lifespan in hours (from the bulb's box, e.g.
+// 15,000 h for a typical LED). Stored at devices/{id}/lifespan:
+//   hours        rated lifespan; written by the app
+//   usedHours    hours the relay has been ON since installedAt; the plug
+//                adds to it while the light is switched on
+//   installedAt  server time the current bulb was fitted; the app sets it
+//                when the lifespan is first set or the bulb is replaced
+//
+// When 10% or less is left, one alert is raised for that bulb. Its id
+// ends in installedAt rather than the date, so it fires once per bulb,
+// not once a day, and fitting a new bulb re-arms it.
+// =====================================================================
+
+/// Share of the rated lifespan left at which the alert is raised.
+const double kLifespanAlertFraction = 0.10;
+
+class LightLifespan {
+  final double hours;
+  final double usedHours;
+  final int installedAt;
+
+  const LightLifespan({required this.hours, required this.usedHours, required this.installedAt});
+
+  /// null when no lifespan is set (or the server timestamp hasn't resolved).
+  static LightLifespan? fromMap(Object? raw) {
+    if (raw is! Map) return null;
+    final hours = raw['hours'];
+    final used = raw['usedHours'];
+    final installed = raw['installedAt'];
+    if (hours is! num || hours <= 0 || installed is! num) return null;
+    return LightLifespan(
+      hours: hours.toDouble(),
+      usedHours: used is num && used > 0 ? used.toDouble() : 0,
+      installedAt: installed.toInt(),
+    );
+  }
+
+  double get remainingHours => (hours - usedHours).clamp(0, hours).toDouble();
+  double get remainingFraction => remainingHours / hours;
+  bool get isLow => remainingFraction <= kLifespanAlertFraction;
+}
+
+String lifespanAlertIdFor(String deviceId, int installedAt) => "$deviceId-lifespan-$installedAt";
+
+/// Raises the "bulb nearly worn out" alert once [lifespan] is at or below
+/// 10% remaining. The plug raises the same alert under the same id, so
+/// whichever notices first is the one that lands.
+void evaluateLifespanAlert({
+  required String deviceId,
+  required String deviceName,
+  required LightLifespan? lifespan,
+}) {
+  if (lifespan == null || !lifespan.isLow) return;
+  raiseAlert(
+    deviceId: deviceId,
+    deviceName: deviceName,
+    kind: AlertKind.lifespan,
+    value: lifespan.remainingHours,
+    limit: lifespan.hours,
+    id: lifespanAlertIdFor(deviceId, lifespan.installedAt),
+  );
 }
 
 /// A suggested "this is high" ceiling for an appliance: the power draw
@@ -213,13 +280,13 @@ Future<void> raiseAlert({
   required String kind,
   required double value,
   required double limit,
+  String? id,
 }) async {
   try {
     final session = HouseholdSession.current;
     if (session == null || session.isRevoked) return;
 
-    final now = DateTime.now();
-    final id = alertIdFor(deviceId, kind, now);
+    id ??= alertIdFor(deviceId, kind, DateTime.now());
 
     await FirebaseDatabase.instance.ref('alerts/${session.householdUid}/$id').set({
       'at': ServerValue.timestamp,
@@ -313,12 +380,28 @@ class ConsumptionAlert {
   }
 
   bool get isPower => kind == AlertKind.power;
+  bool get isLifespan => kind == AlertKind.lifespan;
 
-  String get headline => isPower ? "Power spike" : "Daily usage over budget";
+  String get headline => switch (kind) {
+        AlertKind.power => "Power spike",
+        AlertKind.lifespan => "Bulb nearly worn out",
+        _ => "Daily usage over budget",
+      };
 
-  String get detail => isPower
-      ? "Drew ${value.toStringAsFixed(0)} W, over its ${limit.toStringAsFixed(0)} W limit"
-      : "Used ${value.toStringAsFixed(2)} kWh today, over its ${limit.toStringAsFixed(2)} kWh budget";
+  String get detail => switch (kind) {
+        AlertKind.power =>
+          "Drew ${value.toStringAsFixed(0)} W, over its ${limit.toStringAsFixed(0)} W limit",
+        AlertKind.lifespan =>
+          "About ${value.toStringAsFixed(0)} of its ${limit.toStringAsFixed(0)} rated hours left — "
+              "time to get a replacement",
+        _ => "Used ${value.toStringAsFixed(2)} kWh today, over its ${limit.toStringAsFixed(2)} kWh budget",
+      };
+
+  IconData get icon => switch (kind) {
+        AlertKind.power => Icons.bolt,
+        AlertKind.lifespan => Icons.lightbulb_outline,
+        _ => Icons.trending_up,
+      };
 }
 
 // ---------------------------------------------------------------------
@@ -517,8 +600,8 @@ class _AlertsPageState extends State<AlertsPage> {
       return const AccessNotice(
         icon: Icons.verified_outlined,
         title: "Nothing to worry about",
-        message: "Appliances that go over the limits you set will show up here. "
-            "Set a limit from an appliance's edit screen.",
+        message: "Appliances that go over the limits you set, and lights nearing the end "
+            "of their lifespan, will show up here. Set these from an appliance's edit screen.",
       );
     }
 
@@ -554,7 +637,7 @@ class _AlertsPageState extends State<AlertsPage> {
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(
-                alert.isPower ? Icons.bolt : Icons.trending_up,
+                alert.icon,
                 size: 18,
                 color: dimmed ? _kFaint : _kAmber,
               ),

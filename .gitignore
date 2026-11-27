@@ -52,3 +52,6 @@ screenshots/
 
 # Arduino compile output
 firmware/**/build/
+
+# API keys passed with --dart-define-from-file (see lib/ai_tips.dart)
+secrets.json

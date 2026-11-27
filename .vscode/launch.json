@@ -1,0 +1,20 @@
+{
+  // Run configurations for HomeSync. Both pass secrets.json so the Gemini
+  // API key (AI tips) is compiled in; secrets.json itself is git-ignored.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "HomeSync (Chrome, port 5000)",
+      "request": "launch",
+      "type": "dart",
+      "deviceId": "chrome",
+      "toolArgs": ["--dart-define-from-file=secrets.json", "--web-port", "5000"]
+    },
+    {
+      "name": "HomeSync (phone / emulator)",
+      "request": "launch",
+      "type": "dart",
+      "toolArgs": ["--dart-define-from-file=secrets.json"]
+    }
+  ]
+}

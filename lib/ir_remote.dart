@@ -333,37 +333,10 @@ class _RemoteControlPanelState extends State<RemoteControlPanel> {
   // RECORD / RENAME / DELETE (admin)
   // ---------------------------------------------------------------
   Future<String?> _askName({String initial = "", required String title, required String action}) {
-    final controller = TextEditingController(text: initial);
-    final formKey = GlobalKey<FormState>();
     return showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
-        title: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-        content: Form(
-          key: formKey,
-          child: TextFormField(
-            controller: controller,
-            autofocus: true,
-            maxLength: 30,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(hintText: "Button name, e.g. Power or Cool 24°C", counterText: ""),
-            validator: (value) => (value == null || value.trim().isEmpty) ? "Give the button a name" : null,
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text("Cancel")),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: _teal),
-            onPressed: () {
-              if (formKey.currentState!.validate()) Navigator.pop(dialogContext, controller.text.trim());
-            },
-            child: Text(action),
-          ),
-        ],
-      ),
-    ).whenComplete(controller.dispose);
+      builder: (_) => _NameDialog(initial: initial, title: title, action: action),
+    );
   }
 
   /// Shows the "press your remote now" dialog while the hub listens.
@@ -453,7 +426,7 @@ class _RemoteControlPanelState extends State<RemoteControlPanel> {
               title: const Text("Delete button?"),
               content: Text("\"${button.name}\" will be removed from this appliance's remote."),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text("Cancel")),
+                TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text("Cancel", style: TextStyle(color: Color(0xFF64748B)))),
                 TextButton(
                   onPressed: () => Navigator.pop(dialogContext, true),
                   child: const Text("Delete", style: TextStyle(color: Color(0xFFDC2626))),
@@ -642,6 +615,67 @@ class _RemoteControlPanelState extends State<RemoteControlPanel> {
   }
 }
 
+/// Asks for a button name. Owns its text controller so it's disposed only
+/// once the dialog has fully closed — the closing animation still draws
+/// the text field after the dialog's future completes.
+class _NameDialog extends StatefulWidget {
+  final String initial;
+  final String title;
+  final String action;
+
+  const _NameDialog({required this.initial, required this.title, required this.action});
+
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  late final _controller = TextEditingController(text: widget.initial);
+  final _formKey = GlobalKey<FormState>();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Text(widget.title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+      content: Form(
+        key: _formKey,
+        child: TextFormField(
+          controller: _controller,
+          autofocus: true,
+          maxLength: 30,
+          textCapitalization: TextCapitalization.words,
+          cursorColor: const Color(0xFF0F766E),
+          decoration: const InputDecoration(
+            hintText: "Button name, e.g. Power or Cool 24°C",
+            counterText: "",
+            focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: Color(0xFF0F766E), width: 2)),
+          ),
+          validator: (value) => (value == null || value.trim().isEmpty) ? "Give the button a name" : null,
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text("Cancel", style: TextStyle(color: Color(0xFF64748B)))),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0F766E)),
+          onPressed: () {
+            if (_formKey.currentState!.validate()) Navigator.pop(context, _controller.text.trim());
+          },
+          child: Text(widget.action),
+        ),
+      ],
+    );
+  }
+}
+
 /// "Press the button on your remote now" — runs one recording on the hub
 /// and pops with the captured signal (or null on cancel / failure).
 class _RecordDialog extends StatefulWidget {
@@ -695,6 +729,7 @@ class _RecordDialogState extends State<_RecordDialog> {
     return AlertDialog(
       backgroundColor: Colors.white,
       surfaceTintColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: Text(
         failed ? "Couldn't record \"${widget.buttonName}\"" : "Recording \"${widget.buttonName}\"",
         style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
@@ -723,7 +758,7 @@ class _RecordDialogState extends State<_RecordDialog> {
         ],
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text("Cancel")),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text("Cancel", style: TextStyle(color: Color(0xFF64748B)))),
         if (failed)
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0F766E)),

@@ -8,6 +8,7 @@ import 'household.dart';
 import 'rate_dialog.dart';
 import 'members.dart';
 import 'app_nav_bar.dart';
+import 'insights_page.dart';
 import 'report_pdf.dart';
 
 // Fallback used until users/{uid}/settings/pesoPerKwh loads (or if it was
@@ -588,6 +589,27 @@ class _ReportPageState extends State<ReportPage> {
                         const SizedBox(width: 8),
                         Row(
                           children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(17),
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (_) => const InsightsPage()),
+                              ),
+                              child: Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: const Color(0xFFE5E7EB)),
+                                ),
+                                child: const Tooltip(
+                                  message: "Smart Insights",
+                                  child: Icon(Icons.insights, size: 18, color: Color(0xFF0F766E)),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
                             // Same rate editor as Home. Members share the
                             // admin's rate but can't change it.
                             if (_session?.canEditRate ?? false) ...[

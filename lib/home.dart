@@ -10,6 +10,7 @@ import 'members.dart';
 import 'profile.dart';
 import 'activity.dart';
 import 'app_nav_bar.dart';
+import 'insights_page.dart';
 
 const double _kDefaultPesoPerKwh = 11.0;
 
@@ -176,6 +177,11 @@ class _HomePageState extends State<HomePage> {
             watts: watts,
             todayKwh: dailyKwh[_dateKey(DateTime.now())] ?? 0,
           );
+          evaluateLifespanAlert(
+            deviceId: id,
+            deviceName: name,
+            lifespan: LightLifespan.fromMap(data['lifespan']),
+          );
         });
       }
     });
@@ -245,7 +251,11 @@ class _HomePageState extends State<HomePage> {
     final turningOn = !currentlyOn;
 
     unawaited(
-      FirebaseDatabase.instance.ref('devices/$deviceId/command/relay').set(turningOn).then((_) {
+      // `at` makes this a change the plug hears even when command/relay
+      // already holds this value (e.g. a schedule switched the relay since).
+      FirebaseDatabase.instance
+          .ref('devices/$deviceId/command')
+          .update({'relay': turningOn, 'at': ServerValue.timestamp}).then((_) {
         // Logged only once the command is actually accepted, so the log
         // never claims someone switched something they couldn't.
         logActivity(
@@ -748,6 +758,54 @@ class _HomePageState extends State<HomePage> {
                 ),
 
               const SizedBox(height: 18),
+
+              // =====================================================
+              // SMART INSIGHTS — forecast, unusual usage, tips. Only for
+              // people allowed to see usage reports.
+              // =====================================================
+              if (session.canViewReports) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Material(
+                    color: const Color(0xFFE8F8F5),
+                    borderRadius: BorderRadius.circular(14),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const InsightsPage()),
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            Icon(Icons.insights, color: Color(0xFF0F766E), size: 24),
+                            SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    "Smart Insights",
+                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF0F766E)),
+                                  ),
+                                  SizedBox(height: 2),
+                                  Text(
+                                    "Bill forecast, unusual usage and tips to save",
+                                    style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(Icons.chevron_right, color: Color(0xFF0F766E)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+              ],
 
               // =====================================================
               // 5. WEEKLY TREND

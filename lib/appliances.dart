@@ -141,7 +141,12 @@ class _AppliancesPageState extends State<AppliancesPage> {
       // switches together, and a rejected device can't leave the rest
       // half-switched.
       await FirebaseDatabase.instance.ref().update({
-        for (final id in targets) 'devices/$id/command/relay': turnOn,
+        for (final id in targets) ...{
+          'devices/$id/command/relay': turnOn,
+          // Makes every command a change the plug hears, even when relay
+          // already holds this value (e.g. after a schedule switched it).
+          'devices/$id/command/at': ServerValue.timestamp,
+        },
       });
       final noun = targets.length == 1 ? "appliance" : "appliances";
 
@@ -757,7 +762,11 @@ class _ApplianceCardState extends State<_ApplianceCard> {
     final name = (info is Map && info['name'] is String) ? info['name'] as String : 'an appliance';
 
     unawaited(
-      FirebaseDatabase.instance.ref('devices/${widget.deviceId}/command/relay').set(target).then((_) {
+      // `at` makes this a change the plug hears even when command/relay
+      // already holds `target` (e.g. a schedule switched the relay since).
+      FirebaseDatabase.instance
+          .ref('devices/${widget.deviceId}/command')
+          .update({'relay': target, 'at': ServerValue.timestamp}).then((_) {
         logActivity(
           action: target ? ActivityAction.deviceOn : ActivityAction.deviceOff,
           target: name,

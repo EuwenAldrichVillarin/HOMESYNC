@@ -17,7 +17,7 @@
         },
 
         "limits": {
-          ".write": "auth != null && root.child('devices').child($deviceId).child('ownerId').val() == auth.uid",
+          ".write": "auth != null && (root.child('devices').child($deviceId).child('ownerId').val() == auth.uid || newData.parent().child('ownerId').val() == auth.uid)",
           "maxWatts":    { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 5000" },
           "maxDailyKwh": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 500" },
           "$other": { ".validate": false }
@@ -26,6 +26,17 @@
         "wifiReset": {
           ".write": "auth != null && (root.child('devices').child($deviceId).child('ownerId').val() == auth.uid || auth.uid == '9EpGk0zEruOmZ6PmaXyY5MNVMaB3')",
           ".validate": "newData.isBoolean()"
+        },
+
+        "lifespan": {
+          ".write": "auth != null && (root.child('devices').child($deviceId).child('ownerId').val() == auth.uid || newData.parent().child('ownerId').val() == auth.uid)",
+          "hours":       { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 200000" },
+          "usedHours": {
+            ".write": "auth != null && auth.uid == '9EpGk0zEruOmZ6PmaXyY5MNVMaB3' && data.parent().child('hours').exists()",
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          },
+          "installedAt": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
         },
 
         "command": {
@@ -159,7 +170,7 @@
           "at":         { ".validate": "newData.isNumber()" },
           "deviceId":   { ".validate": "newData.isString() && newData.val().length <= 64" },
           "deviceName": { ".validate": "newData.isString() && newData.val().length <= 60" },
-          "kind":       { ".validate": "newData.val() == 'power' || newData.val() == 'daily'" },
+          "kind":       { ".validate": "newData.val() == 'power' || newData.val() == 'daily' || newData.val() == 'lifespan'" },
           "value":      { ".validate": "newData.isNumber()" },
           "limit":      { ".validate": "newData.isNumber()" },
 

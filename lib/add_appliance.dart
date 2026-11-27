@@ -116,6 +116,13 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
   final _customTypeController = TextEditingController();
   final _maxWattsController = TextEditingController();
   final _maxDailyKwhController = TextEditingController();
+  final _lifespanController = TextEditingController();
+
+  /// The saved lifespan when editing a light, for the "used so far" bar.
+  LightLifespan? _existingLifespan;
+
+  /// Ticked "I replaced the bulb": the next save restarts the count.
+  bool _bulbReplaced = false;
 
   ApplianceType? _selectedType;
   // Dropdown selections. Either can be kOtherOption, in which case the
@@ -151,6 +158,13 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
       }
       if (limits.maxDailyKwh != null) {
         _maxDailyKwhController.text = limits.maxDailyKwh!.toStringAsFixed(2);
+      }
+
+      final lifespanSnapshot =
+          await FirebaseDatabase.instance.ref('devices/${widget.editDeviceId}/lifespan').get();
+      _existingLifespan = LightLifespan.fromMap(lifespanSnapshot.value);
+      if (_existingLifespan != null) {
+        _lifespanController.text = _existingLifespan!.hours.toStringAsFixed(0);
       }
 
       final snapshot =
@@ -308,7 +322,28 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
     _customTypeController.dispose();
     _maxWattsController.dispose();
     _maxDailyKwhController.dispose();
+    _lifespanController.dispose();
     super.dispose();
+  }
+
+  bool get _isLight => _selectedType?.label == "Light";
+
+  /// The devices/{id}/lifespan entries to write on save, as multi-path
+  /// update keys. Only lights keep a lifespan: any other type, or an
+  /// emptied box, clears it.
+  Map<String, Object?> _lifespanUpdate(String deviceId) {
+    final path = 'devices/$deviceId/lifespan';
+    final hours = _isLight ? _parseLimit(_lifespanController) : null;
+    if (hours == null) return {path: null};
+
+    // A first lifespan or a new bulb starts counting from zero. Otherwise
+    // only the rating changes, and the hours already used are kept.
+    if (_existingLifespan == null || _bulbReplaced) {
+      return {
+        path: {'hours': hours, 'usedHours': 0, 'installedAt': ServerValue.timestamp},
+      };
+    }
+    return {'$path/hours': hours};
   }
 
   // ===============================================================
@@ -382,6 +417,7 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
           // null clears a limit, which is what an emptied box means.
           'devices/$deviceId/limits/maxWatts': maxWatts,
           'devices/$deviceId/limits/maxDailyKwh': maxDailyKwh,
+          ..._lifespanUpdate(deviceId),
         });
 
         logActivity(action: ActivityAction.applianceUpdated, target: name);
@@ -427,6 +463,7 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
         },
         'devices/$deviceId/limits/maxWatts': maxWatts,
         'devices/$deviceId/limits/maxDailyKwh': maxDailyKwh,
+        ..._lifespanUpdate(deviceId),
         'users/${user.uid}/appliances/$deviceId': true,
       });
 
@@ -483,6 +520,7 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
         'devices/$deviceId/info': null,
         'devices/$deviceId/schedule': null,
         'devices/$deviceId/limits': null,
+        'devices/$deviceId/lifespan': null,
         'devices/$deviceId/wifiReset': null,
         'devices/$deviceId/remote': null,
         'users/${user.uid}/appliances/$deviceId': null,
@@ -1059,6 +1097,36 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
                       ],
 
                       // =================================================
+                      // BULB LIFESPAN (lights only)
+                      // =================================================
+                      if (_isLight) ...[
+                        const SizedBox(height: 26),
+                        _fieldLabel("Expected lifespan"),
+                        const SizedBox(height: 4),
+                        const Text(
+                          "The rated hours on the bulb's box (LEDs are usually 15,000–25,000). "
+                          "Hours only count while the light is switched on, and you'll get an "
+                          "alert when 10% is left. Leave empty to skip.",
+                          style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8), height: 1.4),
+                        ),
+                        const SizedBox(height: 10),
+                        TextFormField(
+                          controller: _lifespanController,
+                          keyboardType: TextInputType.number,
+                          decoration: _fieldDecoration("e.g. 15000").copyWith(
+                            labelText: "Lifespan",
+                            labelStyle: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                            suffixText: "hours",
+                          ),
+                          validator: (value) => _validateLimit(value, 200000, "hours"),
+                        ),
+                        if (_existingLifespan != null) ...[
+                          const SizedBox(height: 12),
+                          _lifespanProgress(_existingLifespan!),
+                        ],
+                      ],
+
+                      // =================================================
                       // REMOTE CONTROL (editing only — the device ID has
                       // to be claimed before buttons can hang off it)
                       // =================================================
@@ -1243,6 +1311,61 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
     if (parsed <= 0) return "Must be more than 0";
     if (parsed > max) return "Too high (max ${max.toStringAsFixed(0)} $unit)";
     return null;
+  }
+
+  /// "1,240 of 15,000 h used" with a bar, plus the new-bulb checkbox.
+  /// Shown only when editing a light that already has a lifespan.
+  Widget _lifespanProgress(LightLifespan lifespan) {
+    String fmt(double h) => h.toStringAsFixed(0).replaceAllMapped(
+          RegExp(r'(\d)(?=(\d{3})+$)'),
+          (m) => '${m[1]},',
+        );
+    final low = lifespan.isLow;
+    final accent = low ? const Color(0xFFF59E0B) : const Color(0xFF0F766E);
+    final usedFraction = (lifespan.usedHours / lifespan.hours).clamp(0.0, 1.0);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+      decoration: BoxDecoration(
+        color: low ? const Color(0xFFFFFBEB) : const Color(0xFFF0FDFA),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: low ? const Color(0xFFFDE68A) : const Color(0xFFCCFBF1)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _bulbReplaced
+                ? "Count restarts from 0 when you save"
+                : "${fmt(lifespan.usedHours)} of ${fmt(lifespan.hours)} h used · "
+                    "${fmt(lifespan.remainingHours)} h left",
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: accent),
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: _bulbReplaced ? 0 : usedFraction,
+              minHeight: 6,
+              backgroundColor: Colors.white,
+              valueColor: AlwaysStoppedAnimation(accent),
+            ),
+          ),
+          CheckboxListTile(
+            value: _bulbReplaced,
+            onChanged: _isBusy ? null : (v) => setState(() => _bulbReplaced = v ?? false),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            controlAffinity: ListTileControlAffinity.leading,
+            activeColor: const Color(0xFF0F766E),
+            title: const Text(
+              "I replaced the bulb",
+              style: TextStyle(fontSize: 12, color: Color(0xFF4B5563)),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _fieldLabel(String text) {

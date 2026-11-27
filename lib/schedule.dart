@@ -171,7 +171,12 @@ class ApplianceInfo {
 // SCHEDULE LIST PAGE
 // ---------------------------------------------------------------------
 class SchedulePage extends StatefulWidget {
-  const SchedulePage({super.key});
+  /// A pre-filled schedule (e.g. from Smart Insights) to open in the
+  /// editor as soon as its appliances have loaded. Nothing is saved
+  /// unless the user saves it there.
+  final HomeSchedule? suggestion;
+
+  const SchedulePage({super.key, this.suggestion});
 
   @override
   State<SchedulePage> createState() => _SchedulePageState();
@@ -190,6 +195,7 @@ class _SchedulePageState extends State<SchedulePage> {
   bool _loaded = false;
   bool _busy = false;
   bool _legacyResetChecked = false;
+  bool _suggestionOpened = false;
 
   bool get _canEdit => _session?.canEditSchedules ?? false;
   String? get _householdUid => _session?.householdUid;
@@ -469,7 +475,7 @@ class _SchedulePageState extends State<SchedulePage> {
     );
   }
 
-  Future<void> _openEditor({HomeSchedule? existing}) async {
+  Future<void> _openEditor({HomeSchedule? existing, HomeSchedule? template}) async {
     if (_blockIfReadOnly()) return;
 
     if (_appliances.isEmpty && existing == null) {
@@ -481,7 +487,7 @@ class _SchedulePageState extends State<SchedulePage> {
       context,
       MaterialPageRoute(
         builder: (_) => ScheduleEditorPage(
-          initial: existing ?? HomeSchedule.blank(),
+          initial: existing ?? template ?? HomeSchedule.blank(),
           appliances: Map.of(_appliances),
           ownerByDevice: {
             for (final entry in _ownerByDevice.entries)
@@ -520,6 +526,19 @@ class _SchedulePageState extends State<SchedulePage> {
     }
     if (session.isRevoked) {
       return const RevokedAccessScreen();
+    }
+
+    // Open a suggested schedule once, after its appliances have loaded so
+    // the editor can show them ticked.
+    final suggestion = widget.suggestion;
+    if (suggestion != null &&
+        !_suggestionOpened &&
+        _loaded &&
+        suggestion.deviceIds.every(_appliances.containsKey)) {
+      _suggestionOpened = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openEditor(template: suggestion);
+      });
     }
 
     final schedules = _schedules.values.toList()
