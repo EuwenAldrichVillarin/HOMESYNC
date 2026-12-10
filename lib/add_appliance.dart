@@ -5,6 +5,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'alerts.dart';
 import 'household.dart';
 import 'activity.dart';
+import 'ir_remote.dart';
 
 // ===================================================================
 // APPLIANCE TYPE OPTIONS
@@ -26,7 +27,13 @@ const List<ApplianceType> kApplianceTypes = [
   ApplianceType("Washer", Icons.local_laundry_service),
   ApplianceType("Fan", Icons.mode_fan_off),
   ApplianceType("Heater", Icons.thermostat),
+  // Anything not listed. The user types what it is (saved as the type)
+  // and its brand; the plug icon matches how Home, Appliances and Report
+  // already show unknown types.
+  ApplianceType(kOtherOption, Icons.power),
 ];
+
+bool _isOtherType(ApplianceType? type) => type?.label == kOtherOption;
 
 /// Value used in the Brand and Room dropdowns for "not in the list".
 /// Picking it shows a text box so the user can type their own.
@@ -106,8 +113,16 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
   final _nameController = TextEditingController();
   final _customBrandController = TextEditingController();
   final _customRoomController = TextEditingController();
+  final _customTypeController = TextEditingController();
   final _maxWattsController = TextEditingController();
   final _maxDailyKwhController = TextEditingController();
+  final _lifespanController = TextEditingController();
+
+  /// The saved lifespan when editing a light, for the "used so far" bar.
+  LightLifespan? _existingLifespan;
+
+  /// Ticked "I replaced the bulb": the next save restarts the count.
+  bool _bulbReplaced = false;
 
   ApplianceType? _selectedType;
   // Dropdown selections. Either can be kOtherOption, in which case the
@@ -145,22 +160,39 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
         _maxDailyKwhController.text = limits.maxDailyKwh!.toStringAsFixed(2);
       }
 
+      final lifespanSnapshot =
+          await FirebaseDatabase.instance.ref('devices/${widget.editDeviceId}/lifespan').get();
+      _existingLifespan = LightLifespan.fromMap(lifespanSnapshot.value);
+      if (_existingLifespan != null) {
+        _lifespanController.text = _existingLifespan!.hours.toStringAsFixed(0);
+      }
+
       final snapshot =
           await FirebaseDatabase.instance.ref('devices/${widget.editDeviceId}/info').get();
       final info = snapshot.value;
       if (info is Map) {
         _nameController.text = (info['name'] as String?) ?? '';
-        final typeLabel = info['type'] as String?;
+        final typeLabel = ((info['type'] as String?) ?? '').trim();
         _selectedType = kApplianceTypes.cast<ApplianceType?>().firstWhere(
               (t) => t?.label == typeLabel,
               orElse: () => null,
             );
+        // A custom type (typed via "Other") reopens as Other with its
+        // name filled in.
+        if (_selectedType == null && typeLabel.isNotEmpty) {
+          _selectedType = kApplianceTypes.firstWhere(_isOtherType);
+          _customTypeController.text = typeLabel;
+        }
 
         // A saved value that isn't in the list (typed via "Other", or
         // from before these were dropdowns) reopens as "Other" with the
         // text filled in, so nothing the user entered is lost.
         final brand = ((info['brand'] as String?) ?? '').trim();
-        if (brand.isNotEmpty && _selectedType != null) {
+        if (_isOtherType(_selectedType)) {
+          // No brand list for "Other" — the brand is always typed in.
+          _selectedBrand = kOtherOption;
+          _customBrandController.text = brand;
+        } else if (brand.isNotEmpty && _selectedType != null) {
           if (_brandsFor(_selectedType).contains(brand)) {
             _selectedBrand = brand;
           } else {
@@ -193,13 +225,19 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
   void _selectType(ApplianceType type) {
     setState(() {
       if (_selectedType != type) {
-        _selectedBrand = null;
+        // "Other" has no brand list, so its brand is always typed in.
+        _selectedBrand = _isOtherType(type) ? kOtherOption : null;
         _customBrandController.clear();
+        if (!_isOtherType(type)) _customTypeController.clear();
       }
       _selectedType = type;
       _applySuggestedLimits();
     });
   }
+
+  /// What gets saved as the type: the typed name for "Other".
+  String get _typeValue =>
+      _isOtherType(_selectedType) ? _customTypeController.text.trim() : _selectedType!.label;
 
   String get _brandValue => _selectedBrand == kOtherOption
       ? _customBrandController.text.trim()
@@ -229,10 +267,10 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
   /// keeping any number the user typed themselves.
   void _applySuggestedLimits() {
     final suggestion = _suggestedLimit;
-    if (suggestion == null) return;
-
-    final watts = suggestion.maxWatts.toString();
-    final kwh = _formatKwh(suggestion.maxDailyKwh);
+    // No estimate (e.g. "Other"): clear numbers that were only auto-filled
+    // for a previously picked type, and leave the user's own alone.
+    final watts = suggestion?.maxWatts.toString() ?? '';
+    final kwh = suggestion == null ? '' : _formatKwh(suggestion.maxDailyKwh);
 
     final wattsText = _maxWattsController.text.trim();
     if (wattsText.isEmpty || wattsText == _autoFilledWatts) {
@@ -281,9 +319,31 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
     _nameController.dispose();
     _customBrandController.dispose();
     _customRoomController.dispose();
+    _customTypeController.dispose();
     _maxWattsController.dispose();
     _maxDailyKwhController.dispose();
+    _lifespanController.dispose();
     super.dispose();
+  }
+
+  bool get _isLight => _selectedType?.label == "Light";
+
+  /// The devices/{id}/lifespan entries to write on save, as multi-path
+  /// update keys. Only lights keep a lifespan: any other type, or an
+  /// emptied box, clears it.
+  Map<String, Object?> _lifespanUpdate(String deviceId) {
+    final path = 'devices/$deviceId/lifespan';
+    final hours = _isLight ? _parseLimit(_lifespanController) : null;
+    if (hours == null) return {path: null};
+
+    // A first lifespan or a new bulb starts counting from zero. Otherwise
+    // only the rating changes, and the hours already used are kept.
+    if (_existingLifespan == null || _bulbReplaced) {
+      return {
+        path: {'hours': hours, 'usedHours': 0, 'installedAt': ServerValue.timestamp},
+      };
+    }
+    return {'$path/hours': hours};
   }
 
   // ===============================================================
@@ -351,12 +411,13 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
           'devices/$deviceId/info': {
             'name': name,
             'room': room,
-            'type': _selectedType!.label,
+            'type': _typeValue,
             'brand': brand,
           },
           // null clears a limit, which is what an emptied box means.
           'devices/$deviceId/limits/maxWatts': maxWatts,
           'devices/$deviceId/limits/maxDailyKwh': maxDailyKwh,
+          ..._lifespanUpdate(deviceId),
         });
 
         logActivity(action: ActivityAction.applianceUpdated, target: name);
@@ -397,11 +458,12 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
         'devices/$deviceId/info': {
           'name': name,
           'room': room,
-          'type': _selectedType!.label,
+          'type': _typeValue,
           'brand': brand,
         },
         'devices/$deviceId/limits/maxWatts': maxWatts,
         'devices/$deviceId/limits/maxDailyKwh': maxDailyKwh,
+        ..._lifespanUpdate(deviceId),
         'users/${user.uid}/appliances/$deviceId': true,
       });
 
@@ -458,7 +520,9 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
         'devices/$deviceId/info': null,
         'devices/$deviceId/schedule': null,
         'devices/$deviceId/limits': null,
+        'devices/$deviceId/lifespan': null,
         'devices/$deviceId/wifiReset': null,
+        'devices/$deviceId/remote': null,
         'users/${user.uid}/appliances/$deviceId': null,
       });
 
@@ -806,15 +870,35 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
                         }).toList(),
                       ),
 
+                      // "Other": the user names the appliance type.
+                      if (_isOtherType(_selectedType)) ...[
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: _customTypeController,
+                          textCapitalization: TextCapitalization.words,
+                          maxLength: 30,
+                          decoration: _fieldDecoration("What is this appliance? (e.g. Rice Cooker)")
+                              .copyWith(counterText: ""),
+                          validator: (value) {
+                            if (value == null || value.trim().isEmpty) {
+                              return "Enter what type of appliance this is";
+                            }
+                            return null;
+                          },
+                        ),
+                      ],
+
                       const SizedBox(height: 26),
 
                       // =================================================
-                      // BRAND (only brands that make the selected type)
+                      // BRAND (only brands that make the selected type;
+                      // typed in for "Other", which has no brand list)
                       // =================================================
                       _fieldLabel("Brand"),
 
                       const SizedBox(height: 8),
 
+                      if (!_isOtherType(_selectedType))
                       DropdownButtonFormField<String>(
                         // Rebuilt when the type changes so the cleared
                         // brand actually shows as cleared.
@@ -851,7 +935,7 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
                       ),
 
                       if (_selectedBrand == kOtherOption) ...[
-                        const SizedBox(height: 10),
+                        if (!_isOtherType(_selectedType)) const SizedBox(height: 10),
                         TextFormField(
                           controller: _customBrandController,
                           textCapitalization: TextCapitalization.words,
@@ -1012,6 +1096,73 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
                         ),
                       ],
 
+                      // =================================================
+                      // BULB LIFESPAN (lights only)
+                      // =================================================
+                      if (_isLight) ...[
+                        const SizedBox(height: 26),
+                        _fieldLabel("Expected lifespan"),
+                        const SizedBox(height: 4),
+                        const Text(
+                          "The rated hours on the bulb's box (LEDs are usually 15,000–25,000). "
+                          "Hours only count while the light is switched on, and you'll get an "
+                          "alert when 10% is left. Leave empty to skip.",
+                          style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8), height: 1.4),
+                        ),
+                        const SizedBox(height: 10),
+                        TextFormField(
+                          controller: _lifespanController,
+                          keyboardType: TextInputType.number,
+                          decoration: _fieldDecoration("e.g. 15000").copyWith(
+                            labelText: "Lifespan",
+                            labelStyle: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                            suffixText: "hours",
+                          ),
+                          validator: (value) => _validateLimit(value, 200000, "hours"),
+                        ),
+                        if (_existingLifespan != null) ...[
+                          const SizedBox(height: 12),
+                          _lifespanProgress(_existingLifespan!),
+                        ],
+                      ],
+
+                      // =================================================
+                      // REMOTE CONTROL (editing only — the device ID has
+                      // to be claimed before buttons can hang off it)
+                      // =================================================
+                      if (_isEditing) ...[
+                        const SizedBox(height: 26),
+                        Row(
+                          children: [
+                            const Icon(Icons.settings_remote, size: 18, color: Color(0xFF0F766E)),
+                            const SizedBox(width: 6),
+                            _fieldLabel("Remote Control"),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          "Copy this appliance's infrared remote using the HomeSync IR hub. "
+                          "The hub needs a clear view of the appliance. Changes here are saved right away.",
+                          style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                        ),
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: RemoteControlPanel(
+                            deviceId: widget.editDeviceId!,
+                            applianceName: _nameController.text.trim().isEmpty
+                                ? "this appliance"
+                                : _nameController.text.trim(),
+                          ),
+                        ),
+                      ],
+
                       const SizedBox(height: 40),
 
                       // =================================================
@@ -1160,6 +1311,61 @@ class _AddAppliancePageState extends State<AddAppliancePage> {
     if (parsed <= 0) return "Must be more than 0";
     if (parsed > max) return "Too high (max ${max.toStringAsFixed(0)} $unit)";
     return null;
+  }
+
+  /// "1,240 of 15,000 h used" with a bar, plus the new-bulb checkbox.
+  /// Shown only when editing a light that already has a lifespan.
+  Widget _lifespanProgress(LightLifespan lifespan) {
+    String fmt(double h) => h.toStringAsFixed(0).replaceAllMapped(
+          RegExp(r'(\d)(?=(\d{3})+$)'),
+          (m) => '${m[1]},',
+        );
+    final low = lifespan.isLow;
+    final accent = low ? const Color(0xFFF59E0B) : const Color(0xFF0F766E);
+    final usedFraction = (lifespan.usedHours / lifespan.hours).clamp(0.0, 1.0);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+      decoration: BoxDecoration(
+        color: low ? const Color(0xFFFFFBEB) : const Color(0xFFF0FDFA),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: low ? const Color(0xFFFDE68A) : const Color(0xFFCCFBF1)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _bulbReplaced
+                ? "Count restarts from 0 when you save"
+                : "${fmt(lifespan.usedHours)} of ${fmt(lifespan.hours)} h used · "
+                    "${fmt(lifespan.remainingHours)} h left",
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: accent),
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: _bulbReplaced ? 0 : usedFraction,
+              minHeight: 6,
+              backgroundColor: Colors.white,
+              valueColor: AlwaysStoppedAnimation(accent),
+            ),
+          ),
+          CheckboxListTile(
+            value: _bulbReplaced,
+            onChanged: _isBusy ? null : (v) => setState(() => _bulbReplaced = v ?? false),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            controlAffinity: ListTileControlAffinity.leading,
+            activeColor: const Color(0xFF0F766E),
+            title: const Text(
+              "I replaced the bulb",
+              style: TextStyle(fontSize: 12, color: Color(0xFF4B5563)),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _fieldLabel(String text) {

@@ -43,3 +43,15 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local cleanup files for the sample usage data in Firebase
+sample-data-cleanup/
+
+# Locally rendered UI screenshots
+screenshots/
+
+# Arduino compile output
+firmware/**/build/
+
+# API keys passed with --dart-define-from-file (see lib/ai_tips.dart)
+secrets.json

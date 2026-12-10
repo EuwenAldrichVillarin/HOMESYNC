@@ -6,6 +6,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'household.dart';
 import 'activity.dart';
 import 'members.dart';
+import 'app_nav_bar.dart';
 
 // =====================================================================
 // SCHEDULES
@@ -170,7 +171,12 @@ class ApplianceInfo {
 // SCHEDULE LIST PAGE
 // ---------------------------------------------------------------------
 class SchedulePage extends StatefulWidget {
-  const SchedulePage({super.key});
+  /// A pre-filled schedule (e.g. from Smart Insights) to open in the
+  /// editor as soon as its appliances have loaded. Nothing is saved
+  /// unless the user saves it there.
+  final HomeSchedule? suggestion;
+
+  const SchedulePage({super.key, this.suggestion});
 
   @override
   State<SchedulePage> createState() => _SchedulePageState();
@@ -189,6 +195,7 @@ class _SchedulePageState extends State<SchedulePage> {
   bool _loaded = false;
   bool _busy = false;
   bool _legacyResetChecked = false;
+  bool _suggestionOpened = false;
 
   bool get _canEdit => _session?.canEditSchedules ?? false;
   String? get _householdUid => _session?.householdUid;
@@ -468,7 +475,7 @@ class _SchedulePageState extends State<SchedulePage> {
     );
   }
 
-  Future<void> _openEditor({HomeSchedule? existing}) async {
+  Future<void> _openEditor({HomeSchedule? existing, HomeSchedule? template}) async {
     if (_blockIfReadOnly()) return;
 
     if (_appliances.isEmpty && existing == null) {
@@ -480,7 +487,7 @@ class _SchedulePageState extends State<SchedulePage> {
       context,
       MaterialPageRoute(
         builder: (_) => ScheduleEditorPage(
-          initial: existing ?? HomeSchedule.blank(),
+          initial: existing ?? template ?? HomeSchedule.blank(),
           appliances: Map.of(_appliances),
           ownerByDevice: {
             for (final entry in _ownerByDevice.entries)
@@ -521,6 +528,19 @@ class _SchedulePageState extends State<SchedulePage> {
       return const RevokedAccessScreen();
     }
 
+    // Open a suggested schedule once, after its appliances have loaded so
+    // the editor can show them ticked.
+    final suggestion = widget.suggestion;
+    if (suggestion != null &&
+        !_suggestionOpened &&
+        _loaded &&
+        suggestion.deviceIds.every(_appliances.containsKey)) {
+      _suggestionOpened = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openEditor(template: suggestion);
+      });
+    }
+
     final schedules = _schedules.values.toList()
       ..sort((a, b) {
         final byTime = a.startMinutes.compareTo(b.startMinutes);
@@ -556,13 +576,13 @@ class _SchedulePageState extends State<SchedulePage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      "Schedules",
+                      "Timer Control",
                       style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: _kInk),
                     ),
                     const SizedBox(height: 6),
                     Text(
                       _canEdit
-                          ? "Create a schedule, choose which appliances it switches, and it runs itself."
+                          ? "Create a schedule as to when an appliance turns on or off automatically"
                           : "These are the household's schedules. Your admin hasn't given you permission to change them.",
                       style: const TextStyle(fontSize: 11, color: _kMuted),
                     ),
@@ -582,38 +602,7 @@ class _SchedulePageState extends State<SchedulePage> {
       // =================================================
       // BOTTOM NAVIGATION
       // =================================================
-      bottomNavigationBar: Container(
-        height: 66,
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(top: BorderSide(color: Color(0xFFF1F5F9))),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            _bottomItem(
-              icon: Icons.home,
-              label: "Home",
-              selected: false,
-              onTap: () => Navigator.pushReplacementNamed(context, '/home'),
-            ),
-            _bottomItem(
-              icon: Icons.power,
-              label: "Appliances",
-              selected: false,
-              onTap: () => Navigator.pushReplacementNamed(context, '/appliances'),
-            ),
-            if (session.canViewReports)
-              _bottomItem(
-                icon: Icons.show_chart,
-                label: "Report",
-                selected: false,
-                onTap: () => Navigator.pushReplacementNamed(context, '/report'),
-              ),
-            _bottomItem(icon: Icons.access_time, label: "Schedule", selected: true, onTap: () {}),
-          ],
-        ),
-      ),
+      bottomNavigationBar: AppNavBar(current: AppTab.schedule, showReports: session.canViewReports),
     );
   }
 
@@ -806,36 +795,6 @@ class _SchedulePageState extends State<SchedulePage> {
           fontSize: 10,
           fontWeight: FontWeight.bold,
           color: on ? Colors.white : _kFaint,
-        ),
-      ),
-    );
-  }
-
-  static Widget _bottomItem({
-    required IconData icon,
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    final color = selected ? _kTeal : _kFaint;
-    return InkWell(
-      onTap: onTap,
-      child: SizedBox(
-        width: 70,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 23, color: color),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: selected ? FontWeight.bold : FontWeight.w600,
-                color: color,
-              ),
-            ),
-          ],
         ),
       ),
     );
